@@ -5,7 +5,7 @@ use std::env;
 use std::time::{Duration, Instant};
 
 /// Main configuration for Conductor client.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Configuration {
     /// Conductor server API URL (e.g., "<http://localhost:8080/api>").
     pub server_api_url: String,
@@ -39,6 +39,19 @@ pub struct Configuration {
 
     /// Enable debug logging.
     pub debug: bool,
+
+    /// Maximum buffered response size in bytes.
+    pub max_response_bytes: usize,
+}
+
+impl std::fmt::Debug for Configuration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Configuration")
+            .field("auth_disabled", &self.auth_disabled)
+            .field("timeout", &self.timeout)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Configuration {
@@ -103,6 +116,7 @@ impl Configuration {
             timeout: Duration::from_secs(timeout_secs),
             connect_timeout: Duration::from_secs(10),
             debug,
+            max_response_bytes: 4 * 1024 * 1024,
         }
     }
 
@@ -123,6 +137,7 @@ impl Configuration {
             timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
             debug: false,
+            max_response_bytes: 4 * 1024 * 1024,
         }
     }
 
