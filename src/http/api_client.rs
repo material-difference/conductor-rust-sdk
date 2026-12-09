@@ -111,7 +111,13 @@ impl ApiClient {
     /// Returns [`crate::error::ConductorError::Http`] if the underlying `reqwest` client fails to build
     /// (e.g. TLS backend initialization failure) -- this doesn't make any network request.
     pub fn new(config: Configuration) -> Result<Self> {
+        if config.max_response_bytes == 0 {
+            return Err(ConductorError::config(
+                "Response byte limit must be positive",
+            ));
+        }
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(config.timeout)
             .connect_timeout(config.connect_timeout)
             .pool_max_idle_per_host(10)
@@ -242,7 +248,7 @@ impl ApiClient {
         let status = response.status();
 
         if status.is_success() {
-            Ok(response.text().await?)
+            self.read_text(response).await
         } else {
             Err(self.handle_error_response(response).await)
         }
@@ -341,7 +347,7 @@ impl ApiClient {
         let status = response.status();
 
         if status.is_success() {
-            Ok(response.text().await?)
+            self.read_text(response).await
         } else {
             Err(self.handle_error_response(response).await)
         }
@@ -757,7 +763,7 @@ impl ApiClient {
         let status = response.status();
 
         // If 401, try refreshing token and retry once
-        if self.is_token_expired_error(status) {
+        if self.is_token_expired_error(status).await {
             debug!(method = %method, url = %url, "Got 401, refreshing token and retrying");
 
             if self.force_refresh_token().await.is_ok() {
@@ -803,7 +809,7 @@ impl ApiClient {
         let status = response.status();
 
         // If 401, try refreshing token and retry once
-        if self.is_token_expired_error(status) {
+        if self.is_token_expired_error(status).await {
             debug!(method = %method, url = %url, "Got 401, refreshing token and retrying");
 
             if self.force_refresh_token().await.is_ok() {
@@ -821,6 +827,30 @@ impl ApiClient {
         self.handle_response(response).await
     }
 
+    /// Reads a response without exceeding the configured byte limit.
+    async fn read_response(&self, mut response: Response) -> Result<Vec<u8>> {
+        let limit = self.config.read().await.max_response_bytes;
+        if response
+            .content_length()
+            .is_some_and(|size| size > limit as u64)
+        {
+            return Err(ConductorError::ResponseTooLarge);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > limit.saturating_sub(body.len()) {
+                return Err(ConductorError::ResponseTooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
+    /// Reads bounded text without adding it to diagnostics.
+    async fn read_text(&self, response: Response) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.read_response(response).await?).into_owned())
+    }
+
     /// Handle successful response, deserializing the body.
     async fn handle_response<T>(&self, response: Response) -> Result<T>
     where
@@ -832,17 +862,14 @@ impl ApiClient {
             // Reset auth failures on successful request
             *self.auth_failures.write().await = 0;
 
-            let bytes = response.bytes().await.map_err(ConductorError::Http)?;
+            let bytes = self.read_response(response).await?;
             let text = String::from_utf8_lossy(&bytes);
 
             if text.trim().is_empty() {
                 // Try to deserialize from empty - works for Option<T> or ()
                 serde_json::from_str("null").map_err(ConductorError::Json)
             } else {
-                serde_json::from_str(&text).map_err(|e| {
-                    error!(body = %text, error = %e, "Failed to parse response");
-                    ConductorError::Json(e)
-                })
+                serde_json::from_str(&text).map_err(ConductorError::Json)
             }
         } else {
             Err(self.handle_error_response(response).await)
@@ -850,8 +877,8 @@ impl ApiClient {
     }
 
     /// Check if a 401 response indicates an expired/invalid token that should trigger retry.
-    fn is_token_expired_error(&self, status: StatusCode) -> bool {
-        status == StatusCode::UNAUTHORIZED
+    async fn is_token_expired_error(&self, status: StatusCode) -> bool {
+        status == StatusCode::UNAUTHORIZED && self.config.read().await.has_auth()
     }
 
     /// Handle error response.
@@ -866,14 +893,14 @@ impl ApiClient {
             warn!(failures = *failures, "Authentication failure");
         }
 
-        let message = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Unknown error".to_owned());
+        if let Err(error) = self.read_response(response).await {
+            return error;
+        }
+        let message = "Conductor request failed".to_owned();
 
         match status {
             StatusCode::UNAUTHORIZED => ConductorError::auth(format!("Unauthorized: {message}")),
-            StatusCode::NOT_FOUND => ConductorError::api(format!("Not found: {message}"), None),
+            StatusCode::NOT_FOUND => ConductorError::api(message, Some("404".to_owned())),
             StatusCode::BAD_REQUEST => ConductorError::api(format!("Bad request: {message}"), None),
             _ => ConductorError::server(status_code, message),
         }
@@ -1034,7 +1061,8 @@ impl ApiClient {
         let status = response.status();
 
         if status.is_success() {
-            let token_response: TokenResponse = response.json().await?;
+            let token_response: TokenResponse =
+                serde_json::from_slice(&self.read_response(response).await?)?;
             let mut config = self.config.write().await;
             config.update_token(token_response.token);
             *self.auth_failures.write().await = 0;
@@ -1054,7 +1082,8 @@ impl ApiClient {
             Ok(())
         } else if status == StatusCode::UNAUTHORIZED {
             // 401 from /token endpoint - invalid credentials
-            let message = response.text().await.unwrap_or_default();
+            let _ = self.read_response(response).await?;
+            let message = "Authentication request failed";
             let mut failures = self.auth_failures.write().await;
             *failures += 1;
             error!(
@@ -1068,7 +1097,8 @@ impl ApiClient {
             )))
         } else {
             // Other errors
-            let message = response.text().await.unwrap_or_default();
+            let _ = self.read_response(response).await?;
+            let message = "Authentication request failed";
             *self.auth_failures.write().await += 1;
             error!(status = %status, message = %message, "Failed to refresh token");
             Err(ConductorError::auth(format!(

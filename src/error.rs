@@ -17,6 +17,10 @@ pub enum ConductorError {
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// The response exceeded the configured byte limit.
+    #[error("Response exceeds the configured byte limit")]
+    ResponseTooLarge,
+
     /// Configuration error.
     #[error("Configuration error: {0}")]
     Config(String),

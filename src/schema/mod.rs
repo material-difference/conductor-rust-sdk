@@ -1,7 +1,7 @@
 // Copyright {{.Year}} Conductor OSS
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
-use schemars::{schema::RootSchema, schema_for, JsonSchema};
+use schemars::{schema_for, JsonSchema, Schema};
 use serde_json::Value;
 
 /// Generate a JSON Schema for a type.
@@ -195,7 +195,7 @@ pub trait WorkerSchema {
 
 /// Get the root schema for a type.
 #[must_use]
-pub fn get_root_schema<T>() -> RootSchema
+pub fn get_root_schema<T>() -> Schema
 where
     T: JsonSchema,
 {

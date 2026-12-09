@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Limit buffered JSON, text, error, and authentication responses to 4 MiB by default.
+  Set `Configuration::max_response_bytes` to change this limit. Reject a zero limit.
+  Check bodies without `Content-Length` during incremental reads.
+  Raw streaming methods continue to return an unbuffered response.
+- Return `ConductorError::ResponseTooLarge` before parsing an oversized body.
+- Remove upstream HTTP error bodies and JSON parse bodies from diagnostics.
+  Hide credentials and endpoint configuration in `Configuration` debug output.
+- Disable HTTP redirects. Do not retry a `401` request when authentication is disabled or credentials are absent.
+- Use current HTTP, metrics, and schema dependencies.
+  Require Tokio 1.53.3 and Serde JSON 1.0.157 or later.
+  Replace the legacy Hyper metrics server with Axum.
+- Move example dependencies to development dependencies and remove unused DashMap.
+
+### Breaking changes
+
+- Configuration struct literals must set `max_response_bytes`.
+  `Configuration::new` and `Default` supply the default.
+- `get_root_schema` returns `schemars::Schema` from Schemars 1.2.
+  Schema derives must use the same Schemars version.
+- Exhaustive error matches must handle `ResponseTooLarge`.
+- The SDK does not enable Serde JSON insertion-order serialization globally.
+
 ## [0.2.0] - 2026-10-05
 
 ### Added

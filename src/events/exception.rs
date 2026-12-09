@@ -18,6 +18,7 @@ use crate::error::ConductorError;
 pub fn exception_label(err: &ConductorError) -> &'static str {
     match err {
         ConductorError::Http(_) => "Http",
+        ConductorError::ResponseTooLarge => "ResponseTooLarge",
         ConductorError::Json(_) => "Json",
         ConductorError::Config(_) => "Config",
         ConductorError::Auth(_) => "Auth",

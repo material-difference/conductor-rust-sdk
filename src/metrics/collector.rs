@@ -12,7 +12,7 @@ use prometheus::{CounterVec, GaugeVec, HistogramOpts, HistogramVec, Opts, Regist
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{error, info};
+use tracing::error;
 
 use crate::events::{
     PollCompleted, PollFailure, PollSkippedPaused, PollStarted, TaskExecutionCompleted,
@@ -415,82 +415,46 @@ impl MetricsCollector {
             let registry = self.registry.clone();
 
             let handle = tokio::spawn(async move {
-                use hyper::service::{make_service_fn, service_fn};
-                use hyper::{Body, Request, Response, Server};
-                use std::convert::Infallible;
-                use std::net::SocketAddr;
+                use axum::{
+                    http::{header, StatusCode, Uri},
+                    response::IntoResponse as _,
+                    Router,
+                };
+                use tokio::net::TcpListener;
 
-                let addr = SocketAddr::from(([0, 0, 0, 0], port));
-
-                let make_service = make_service_fn(move |_| {
+                let app = Router::new().fallback(move |uri: Uri| {
                     let registry = registry.clone();
                     let metrics_path = metrics_path.clone();
                     let health_path = health_path.clone();
-
                     async move {
-                        Ok::<_, Infallible>(service_fn(move |req: Request<Body>| {
-                            let registry = registry.clone();
-                            let metrics_path = metrics_path.clone();
-                            let health_path = health_path.clone();
-
-                            async move {
-                                let response = if req.uri().path() == metrics_path {
-                                    use prometheus::Encoder as _;
-                                    let encoder = prometheus::TextEncoder::new();
-                                    let metric_families = registry.gather();
-                                    let mut buffer = Vec::new();
-
-                                    match encoder.encode(&metric_families, &mut buffer) {
-                                        Ok(()) => Response::builder()
-                                            .status(200)
-                                            .header(
-                                                "Content-Type",
-                                                "text/plain; charset=utf-8",
-                                            )
-                                            .body(Body::from(buffer))
-                                            .unwrap_or_else(|e| {
-                                                error!(error = %e, "Failed to build metrics response");
-                                                Response::new(Body::from("Internal Server Error"))
-                                            }),
-                                        Err(e) => {
-                                            error!(error = %e, "Failed to encode metrics");
-                                            Response::builder()
-                                                .status(500)
-                                                .body(Body::from("Internal Server Error"))
-                                                .unwrap_or_else(|_| {
-                                                    Response::new(Body::from(
-                                                        "Internal Server Error",
-                                                    ))
-                                                })
-                                        }
-                                    }
-                                } else if req.uri().path() == health_path {
-                                    Response::builder()
-                                        .status(200)
-                                        .body(Body::from("OK"))
-                                        .unwrap_or_else(|e| {
-                                            error!(error = %e, "Failed to build health response");
-                                            Response::new(Body::from("Internal Server Error"))
-                                        })
-                                } else {
-                                    Response::builder()
-                                        .status(404)
-                                        .body(Body::from("Not Found"))
-                                        .unwrap_or_else(|e| {
-                                            error!(error = %e, "Failed to build 404 response");
-                                            Response::new(Body::from("Not Found"))
-                                        })
-                                };
-                                Ok::<_, Infallible>(response)
+                        if uri.path() == metrics_path {
+                            use prometheus::Encoder as _;
+                            let encoder = prometheus::TextEncoder::new();
+                            let mut buffer = Vec::new();
+                            if encoder.encode(&registry.gather(), &mut buffer).is_err() {
+                                error!("Failed to encode metrics");
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                             }
-                        }))
+                            (
+                                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                                buffer,
+                            )
+                                .into_response()
+                        } else if uri.path() == health_path {
+                            "OK".into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
                     }
                 });
-
-                info!(port = port, "Starting metrics HTTP server");
-
-                if let Err(e) = Server::bind(&addr).serve(make_service).await {
-                    error!(error = %e, "Metrics HTTP server error");
+                if let Ok(listener) =
+                    TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await
+                {
+                    if axum::serve(listener, app).await.is_err() {
+                        error!("Metrics server failed");
+                    }
+                } else {
+                    error!("Metrics server could not bind");
                 }
             });
 

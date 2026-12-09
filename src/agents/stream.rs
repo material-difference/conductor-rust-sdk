@@ -257,6 +257,7 @@ pub struct AgentStream {
 
 impl AgentStream {
     /// Wrap a raw streaming HTTP response (as returned by `AgentClient::stream`).
+    #[must_use]
     pub fn new(response: reqwest::Response) -> Self {
         Self {
             body: response.bytes_stream().boxed(),
